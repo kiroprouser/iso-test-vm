@@ -1,0 +1,74 @@
+name: Run ISO VM
+
+on:
+  workflow_dispatch:
+    inputs:
+      iso_url:
+        description: 'Direct download URL to the .iso file'
+        required: true
+        type: string
+      disk_size:
+        description: 'Virtual hard drive size (e.g., 30G)'
+        required: true
+        default: '30G'
+        type: string
+
+jobs:
+  launch-vm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360 # Maximum 6-hour limit on GitHub-hosted runners
+
+    steps:
+      - name: Install QEMU, noVNC, and Cloudflared
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-kvm qemu-utils novnc websockify curl
+          curl -L --output cloudflared.deb https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb
+          sudo dpkg -i cloudflared.deb
+
+      - name: Download ISO and Allocate Disk
+        run: |
+          echo "Downloading ISO..."
+          curl -L "${{ inputs.iso_url }}" -o boot.iso
+          qemu-img create -f qcow2 disk.qcow2 "${{ inputs.disk_size }}"
+
+      - name: Start VM, Web Display, and Public Tunnel
+        run: |
+          # Detect maximum host CPU threads and leave ~1.5GB RAM for the host OS/tunnel
+          CORES=$(nproc)
+          TOTAL_MEM_MB=$(free -m | awk '/^Mem:/{print $2}')
+          VM_MEM_MB=$((TOTAL_MEM_MB - 1536))
+
+          echo "Starting QEMU with $CORES vCPUs and ${VM_MEM_MB}MB RAM..."
+          
+          # Start QEMU in the background with VNC bound to localhost:5900
+          sudo qemu-system-x86_64 \
+            -enable-kvm \
+            -cpu host \
+            -smp "$CORES" \
+            -m "${VM_MEM_MB}M" \
+            -drive file=disk.qcow2,format=qcow2,if=virtio \
+            -cdrom boot.iso \
+            -boot d \
+            -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
+            -usb -device usb-tablet \
+            -vnc 127.0.0.1:0 \
+            -daemonize
+
+          # Bridge VNC (port 5900) to browser-based noVNC (port 6080)
+          websockify --web=/usr/share/novnc/ 6080 127.0.0.1:5900 &
+          sleep 3
+
+          # Start Cloudflare Quick Tunnel in the background and log output
+          cloudflared tunnel --url http://localhost:6080 > tunnel.log 2>&1 &
+          sleep 8
+
+          # Extract and display the generated URL
+          TUNNEL_URL=$(grep -o 'https://[a-zA-Z0-9.-]*\.trycloudflare\.com' tunnel.log | head -n 1)
+          echo "=========================================================="
+          echo "VM is live! Open this URL in your browser:"
+          echo "${TUNNEL_URL}/vnc.html"
+          echo "=========================================================="
+
+          # Keep the runner alive until the job times out or is manually canceled
+          sleep 21000
