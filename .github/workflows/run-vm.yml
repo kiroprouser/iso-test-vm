@@ -30,6 +30,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y qemu-system-x86 qemu-utils novnc websockify curl caddy
+          sudo systemctl stop caddy || true
 
       - name: Download ISO and Allocate Disk
         run: |
@@ -70,7 +71,11 @@ jobs:
           websockify 127.0.0.1:6081 127.0.0.1:5900 > novnc.log 2>&1 &
 
           cat << 'EOF' > Caddyfile
-          http://0.0.0.0:6080 {
+          {
+            admin off
+          }
+          :6080 {
+            bind 0.0.0.0
             encode zstd gzip
             @ws {
               header Connection *Upgrade*
@@ -83,9 +88,9 @@ jobs:
           EOF
 
           caddy run --config Caddyfile > caddy.log 2>&1 &
-          sleep 3
+          sleep 2
 
-          # Verify Caddy is listening on IPv4 port 6080 before printing URL
+          # Verify Caddy is serving on port 6080 before printing URL
           if ! curl -sf "http://127.0.0.1:6080/vnc_lite.html" > /dev/null; then
             echo "ERROR: Caddy failed to start on port 6080. Logs:"
             cat caddy.log
