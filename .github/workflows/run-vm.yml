@@ -78,12 +78,12 @@ jobs:
           caddy run --config Caddyfile > caddy.log 2>&1 &
           sleep 2
 
-          # Connect via Pinggy (routes through nearest Singapore edge server)
-          ssh -p 443 -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -R0:localhost:6080 qr@a.pinggy.io > tunnel.log 2>&1 &
+          # Start Pinggy tunnel (use free.pinggy.io and ignore dashboard.pinggy.io in banner)
+          ssh -p 443 -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -R0:localhost:6080 free.pinggy.io > tunnel.log 2>&1 &
 
           TUNNEL_URL=""
           for i in $(seq 1 30); do
-            TUNNEL_URL=$(grep -oE 'https://[a-zA-Z0-9.-]+\.pinggy\.(link|io|online)' tunnel.log | head -n 1 || true)
+            TUNNEL_URL=$(grep -oE 'https://[a-zA-Z0-9.-]+\.(free\.pinggy\.link|pinggy-free\.link|a\.pinggy\.link)' tunnel.log | grep -v 'dashboard\.' | head -n 1 || true)
             if [ -n "$TUNNEL_URL" ]; then
               break
             fi
