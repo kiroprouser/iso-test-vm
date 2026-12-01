@@ -19,12 +19,10 @@ jobs:
     timeout-minutes: 360
 
     steps:
-      - name: Install QEMU and Bore Tunnel
+      - name: Install QEMU and noVNC
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-system-x86 qemu-utils curl tar
-          curl -sL https://github.com/ekzhang/bore/releases/latest/download/bore-v0.6.0-x86_64-unknown-linux-musl.tar.gz | tar -xz
-          sudo mv bore /usr/local/bin/
+          sudo apt-get install -y qemu-system-x86 qemu-utils novnc websockify curl openssh-client
 
       - name: Download ISO and Allocate Disk
         run: |
@@ -38,7 +36,7 @@ jobs:
           fi
           qemu-img create -f qcow2 disk.qcow2 "${{ inputs.disk_size }}"
 
-      - name: Start VM and Expose Raw VNC
+      - name: Start VM and Expose via localhost.run
         run: |
           CORES=$(nproc)
           TOTAL_MEM_MB=$(free -m | awk '/^Mem:/{print $2}')
@@ -60,27 +58,30 @@ jobs:
             -vnc 127.0.0.1:0 \
             -daemonize
 
-          # Expose port 5900 directly via bore.pub
-          bore local 5900 --to bore.pub > tunnel.log 2>&1 &
+          websockify --web=/usr/share/novnc/ 6080 127.0.0.1:5900 > novnc.log 2>&1 &
+          sleep 2
 
-          BORE_ADDR=""
-          for i in $(seq 1 20); do
-            BORE_ADDR=$(grep -oE 'bore\.pub:[0-9]+' tunnel.log | head -n 1 || true)
-            if [ -n "$BORE_ADDR" ]; then
+          # Start localhost.run tunnel over SSH
+          ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -R 80:localhost:6080 nokey@localhost.run > tunnel.log 2>&1 &
+
+          TUNNEL_URL=""
+          for i in $(seq 1 30); do
+            TUNNEL_URL=$(grep -oE 'https://[a-zA-Z0-9.-]+\.lhr\.life' tunnel.log | head -n 1 || true)
+            if [ -n "$TUNNEL_URL" ]; then
               break
             fi
             sleep 1
           done
 
-          if [ -z "$BORE_ADDR" ]; then
-            echo "Failed to start bore tunnel. Logs:"
+          if [ -z "$TUNNEL_URL" ]; then
+            echo "Failed to generate localhost.run URL. Logs:"
             cat tunnel.log
             exit 1
           fi
 
           echo "=========================================================="
-          echo "VM is live! Turn OFF your VPN and connect VNC Viewer to:"
-          echo "${BORE_ADDR}"
+          echo "VM is live! Turn OFF your VPN and open this URL:"
+          echo "${TUNNEL_URL}/vnc.html?autoconnect=true&quality=2&compression=6&resize=scale"
           echo "=========================================================="
 
           sleep 21000
