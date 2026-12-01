@@ -1,4 +1,4 @@
-name: Run ISO VM
+name: Run ISO VM (Fast Load)
 
 on:
   workflow_dispatch:
@@ -19,10 +19,10 @@ jobs:
     timeout-minutes: 360
 
     steps:
-      - name: Install QEMU and noVNC
+      - name: Install QEMU, noVNC, and Caddy
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-system-x86 qemu-utils novnc websockify curl openssh-client
+          sudo apt-get install -y qemu-system-x86 qemu-utils novnc websockify curl openssh-client caddy
 
       - name: Download ISO and Allocate Disk
         run: |
@@ -34,9 +34,9 @@ jobs:
             echo "ERROR: File is under 10 MB (likely an HTML page instead of a direct .iso)."
             exit 1
           fi
-          qemu-img create -f qcow2 disk.qcow2 "${{ inputs.disk_size }}"
+          qemu-img create -f qcow2 -o preallocation=metadata,lazy_refcounts=on disk.qcow2 "${{ inputs.disk_size }}"
 
-      - name: Start VM and Expose via localhost.run
+      - name: Start VM, Compressed Web Server, and Tunnel
         run: |
           CORES=$(nproc)
           TOTAL_MEM_MB=$(free -m | awk '/^Mem:/{print $2}')
@@ -46,10 +46,11 @@ jobs:
 
           sudo qemu-system-x86_64 \
             -enable-kvm \
-            -cpu host \
+            -cpu host,+invtsc \
             -smp "$CORES" \
             -m "${VM_MEM_MB}M" \
-            -drive file=disk.qcow2,format=qcow2,if=virtio \
+            -mem-prealloc \
+            -drive file=disk.qcow2,format=qcow2,if=virtio,cache=unsafe,aio=threads \
             -cdrom boot.iso \
             -boot d \
             -vga virtio \
@@ -58,15 +59,31 @@ jobs:
             -vnc 127.0.0.1:0 \
             -daemonize
 
-          websockify --web=/usr/share/novnc/ 6080 127.0.0.1:5900 > novnc.log 2>&1 &
+          # Start websockify on internal port 6081 (WebSocket bridge only)
+          websockify 127.0.0.1:6081 127.0.0.1:5900 > novnc.log 2>&1 &
+
+          # Configure Caddy on port 6080 for zstd/gzip compression + WebSocket proxying
+          cat << 'EOF' > Caddyfile
+          :6080 {
+            encode zstd gzip
+            @ws {
+              header Connection *Upgrade*
+              header Upgrade websocket
+            }
+            reverse_proxy @ws 127.0.0.1:6081
+            root * /usr/share/novnc
+            file_server
+          }
+          EOF
+          caddy run --config Caddyfile > caddy.log 2>&1 &
           sleep 2
 
-          # Start localhost.run tunnel over SSH
-          ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -R 80:localhost:6080 nokey@localhost.run > tunnel.log 2>&1 &
+          # Connect via Pinggy (routes through nearest Singapore edge server)
+          ssh -p 443 -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -R0:localhost:6080 qr@a.pinggy.io > tunnel.log 2>&1 &
 
           TUNNEL_URL=""
           for i in $(seq 1 30); do
-            TUNNEL_URL=$(grep -oE 'https://[a-zA-Z0-9.-]+\.lhr\.life' tunnel.log | head -n 1 || true)
+            TUNNEL_URL=$(grep -oE 'https://[a-zA-Z0-9.-]+\.pinggy\.(link|io|online)' tunnel.log | head -n 1 || true)
             if [ -n "$TUNNEL_URL" ]; then
               break
             fi
@@ -74,14 +91,14 @@ jobs:
           done
 
           if [ -z "$TUNNEL_URL" ]; then
-            echo "Failed to generate localhost.run URL. Logs:"
+            echo "Failed to generate Pinggy URL. Logs:"
             cat tunnel.log
             exit 1
           fi
 
           echo "=========================================================="
           echo "VM is live! Turn OFF your VPN and open this URL:"
-          echo "${TUNNEL_URL}/vnc.html?autoconnect=true&quality=2&compression=6&resize=scale"
+          echo "${TUNNEL_URL}/vnc_lite.html?scale=true&quality=2&compression=6"
           echo "=========================================================="
 
           sleep 21000
