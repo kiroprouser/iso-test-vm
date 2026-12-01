@@ -22,7 +22,7 @@ jobs:
       - name: Install QEMU, noVNC, and Cloudflared
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-kvm qemu-utils novnc websockify curl
+          sudo apt-get install -y qemu-system-x86 qemu-utils novnc websockify curl
           curl -L --output cloudflared.deb https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb
           sudo dpkg -i cloudflared.deb
 
