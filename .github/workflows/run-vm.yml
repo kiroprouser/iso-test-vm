@@ -1,4 +1,4 @@
-name: Run ISO VM (Fast Load)
+name: Run ISO VM (Direct P2P Fast)
 
 on:
   workflow_dispatch:
@@ -19,10 +19,17 @@ jobs:
     timeout-minutes: 360
 
     steps:
+      - name: Connect Direct P2P Network
+        uses: tailscale/github-action@v3
+        with:
+          oauth-client-id: ""
+          authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
+          args: --hostname=github-vm
+
       - name: Install QEMU, noVNC, and Caddy
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-system-x86 qemu-utils novnc websockify curl openssh-client caddy
+          sudo apt-get install -y qemu-system-x86 qemu-utils novnc websockify curl caddy
 
       - name: Download ISO and Allocate Disk
         run: |
@@ -36,11 +43,12 @@ jobs:
           fi
           qemu-img create -f qcow2 -o preallocation=metadata,lazy_refcounts=on disk.qcow2 "${{ inputs.disk_size }}"
 
-      - name: Start VM, Compressed Web Server, and Tunnel
+      - name: Start VM and Compressed Web Server
         run: |
           CORES=$(nproc)
           TOTAL_MEM_MB=$(free -m | awk '/^Mem:/{print $2}')
           VM_MEM_MB=$((TOTAL_MEM_MB - 1536))
+          TS_IP=$(tailscale ip -4)
 
           echo "Starting QEMU with $CORES vCPUs and ${VM_MEM_MB}MB RAM..."
 
@@ -56,13 +64,11 @@ jobs:
             -vga virtio \
             -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
             -usb -device usb-tablet \
-            -vnc 127.0.0.1:0 \
+            -vnc 0.0.0.0:0 \
             -daemonize
 
-          # Start websockify on internal port 6081 (WebSocket bridge only)
           websockify 127.0.0.1:6081 127.0.0.1:5900 > novnc.log 2>&1 &
 
-          # Configure Caddy on port 6080 for zstd/gzip compression + WebSocket proxying
           cat << 'EOF' > Caddyfile
           :6080 {
             encode zstd gzip
@@ -78,27 +84,10 @@ jobs:
           caddy run --config Caddyfile > caddy.log 2>&1 &
           sleep 2
 
-          # Start Pinggy tunnel (use free.pinggy.io and ignore dashboard.pinggy.io in banner)
-          ssh -p 443 -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -R0:localhost:6080 free.pinggy.io > tunnel.log 2>&1 &
-
-          TUNNEL_URL=""
-          for i in $(seq 1 30); do
-            TUNNEL_URL=$(grep -oE 'https://[a-zA-Z0-9.-]+\.(free\.pinggy\.link|pinggy-free\.link|a\.pinggy\.link)' tunnel.log | grep -v 'dashboard\.' | head -n 1 || true)
-            if [ -n "$TUNNEL_URL" ]; then
-              break
-            fi
-            sleep 1
-          done
-
-          if [ -z "$TUNNEL_URL" ]; then
-            echo "Failed to generate Pinggy URL. Logs:"
-            cat tunnel.log
-            exit 1
-          fi
-
           echo "=========================================================="
-          echo "VM is live! Turn OFF your VPN and open this URL:"
-          echo "${TUNNEL_URL}/vnc_lite.html?scale=true&quality=2&compression=6"
+          echo "VM is live! Turn OFF your regular VPN and open:"
+          echo "Browser:    http://${TS_IP}:6080/vnc_lite.html?scale=true&quality=3&compression=6"
+          echo "TigerVNC:   ${TS_IP}:5900"
           echo "=========================================================="
 
           sleep 21000
