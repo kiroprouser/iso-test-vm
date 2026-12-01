@@ -70,7 +70,7 @@ jobs:
           websockify 127.0.0.1:6081 127.0.0.1:5900 > novnc.log 2>&1 &
 
           cat << 'EOF' > Caddyfile
-          :6080 {
+          http://0.0.0.0:6080 {
             encode zstd gzip
             @ws {
               header Connection *Upgrade*
@@ -81,8 +81,16 @@ jobs:
             file_server
           }
           EOF
+
           caddy run --config Caddyfile > caddy.log 2>&1 &
-          sleep 2
+          sleep 3
+
+          # Verify Caddy is actually listening on port 6080 before continuing
+          if ! curl -sf "http://127.0.0.1:6080/vnc_lite.html" > /dev/null; then
+            echo "ERROR: Caddy failed to start on port 6080. Logs:"
+            cat caddy.log
+            exit 1
+          fi
 
           echo "=========================================================="
           echo "VM is live! Turn OFF your regular VPN and open:"
