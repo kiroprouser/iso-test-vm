@@ -85,7 +85,7 @@ jobs:
           caddy run --config Caddyfile > caddy.log 2>&1 &
           sleep 3
 
-          # Verify Caddy is actually listening on port 6080 before continuing
+          # Verify Caddy is listening on IPv4 port 6080 before printing URL
           if ! curl -sf "http://127.0.0.1:6080/vnc_lite.html" > /dev/null; then
             echo "ERROR: Caddy failed to start on port 6080. Logs:"
             cat caddy.log
