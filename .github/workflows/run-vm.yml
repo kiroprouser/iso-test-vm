@@ -16,30 +16,36 @@ on:
 jobs:
   launch-vm:
     runs-on: ubuntu-latest
-    timeout-minutes: 360 # Maximum 6-hour limit on GitHub-hosted runners
+    timeout-minutes: 360
 
     steps:
-      - name: Install QEMU, noVNC, and Cloudflared
+      - name: Install QEMU and Bore Tunnel
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-system-x86 qemu-utils novnc websockify curl
-          curl -L --output cloudflared.deb https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb
-          sudo dpkg -i cloudflared.deb
+          sudo apt-get install -y qemu-system-x86 qemu-utils curl tar
+          curl -sL https://github.com/ekzhang/bore/releases/latest/download/bore-v0.6.0-x86_64-unknown-linux-musl.tar.gz | tar -xz
+          sudo mv bore /usr/local/bin/
 
       - name: Download ISO and Allocate Disk
         run: |
           echo "Downloading ISO..."
-          curl -L "${{ inputs.iso_url }}" -o boot.iso
+          curl -fL --retry 3 "${{ inputs.iso_url }}" -o boot.iso
+          FILE_SIZE=$(stat -c%s boot.iso)
+          echo "Downloaded file size: $((FILE_SIZE / 1024 / 1024)) MB"
+          if [ "$FILE_SIZE" -lt 10485760 ]; then
+            echo "ERROR: File is under 10 MB (likely an HTML page instead of a direct .iso)."
+            exit 1
+          fi
           qemu-img create -f qcow2 disk.qcow2 "${{ inputs.disk_size }}"
 
-      - name: Start VM, Web Display, and Public Tunnel
+      - name: Start VM and Expose Raw VNC
         run: |
           CORES=$(nproc)
           TOTAL_MEM_MB=$(free -m | awk '/^Mem:/{print $2}')
           VM_MEM_MB=$((TOTAL_MEM_MB - 1536))
 
           echo "Starting QEMU with $CORES vCPUs and ${VM_MEM_MB}MB RAM..."
-          
+
           sudo qemu-system-x86_64 \
             -enable-kvm \
             -cpu host \
@@ -48,36 +54,33 @@ jobs:
             -drive file=disk.qcow2,format=qcow2,if=virtio \
             -cdrom boot.iso \
             -boot d \
+            -vga virtio \
             -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
             -usb -device usb-tablet \
             -vnc 127.0.0.1:0 \
             -daemonize
 
-          websockify --web=/usr/share/novnc/ 6080 127.0.0.1:5900 &
-          sleep 2
+          # Expose port 5900 directly via bore.pub
+          bore local 5900 --to bore.pub > tunnel.log 2>&1 &
 
-          # Start Cloudflare Quick Tunnel with explicit HTTP/2 protocol (more reliable on Azure runners)
-          cloudflared tunnel --protocol http2 --url http://localhost:6080 > tunnel.log 2>&1 &
-
-          # Wait up to 45 seconds for the trycloudflare.com URL to appear
-          TUNNEL_URL=""
-          for i in $(seq 1 45); do
-            TUNNEL_URL=$(grep -o 'https://[a-zA-Z0-9.-]*\.trycloudflare\.com' tunnel.log | head -n 1 || true)
-            if [ -n "$TUNNEL_URL" ]; then
+          BORE_ADDR=""
+          for i in $(seq 1 20); do
+            BORE_ADDR=$(grep -oE 'bore\.pub:[0-9]+' tunnel.log | head -n 1 || true)
+            if [ -n "$BORE_ADDR" ]; then
               break
             fi
             sleep 1
           done
 
-          if [ -z "$TUNNEL_URL" ]; then
-            echo "Failed to generate Cloudflare Tunnel URL. Logs:"
+          if [ -z "$BORE_ADDR" ]; then
+            echo "Failed to start bore tunnel. Logs:"
             cat tunnel.log
             exit 1
           fi
 
           echo "=========================================================="
-          echo "VM is live! Open this URL in your browser:"
-          echo "${TUNNEL_URL}/vnc.html"
+          echo "VM is live! Turn OFF your VPN and connect VNC Viewer to:"
+          echo "${BORE_ADDR}"
           echo "=========================================================="
 
           sleep 21000
