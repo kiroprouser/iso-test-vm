@@ -34,14 +34,12 @@ jobs:
 
       - name: Start VM, Web Display, and Public Tunnel
         run: |
-          # Detect maximum host CPU threads and leave ~1.5GB RAM for the host OS/tunnel
           CORES=$(nproc)
           TOTAL_MEM_MB=$(free -m | awk '/^Mem:/{print $2}')
           VM_MEM_MB=$((TOTAL_MEM_MB - 1536))
 
           echo "Starting QEMU with $CORES vCPUs and ${VM_MEM_MB}MB RAM..."
           
-          # Start QEMU in the background with VNC bound to localhost:5900
           sudo qemu-system-x86_64 \
             -enable-kvm \
             -cpu host \
@@ -55,20 +53,31 @@ jobs:
             -vnc 127.0.0.1:0 \
             -daemonize
 
-          # Bridge VNC (port 5900) to browser-based noVNC (port 6080)
           websockify --web=/usr/share/novnc/ 6080 127.0.0.1:5900 &
-          sleep 3
+          sleep 2
 
-          # Start Cloudflare Quick Tunnel in the background and log output
-          cloudflared tunnel --url http://localhost:6080 > tunnel.log 2>&1 &
-          sleep 8
+          # Start Cloudflare Quick Tunnel with explicit HTTP/2 protocol (more reliable on Azure runners)
+          cloudflared tunnel --protocol http2 --url http://localhost:6080 > tunnel.log 2>&1 &
 
-          # Extract and display the generated URL
-          TUNNEL_URL=$(grep -o 'https://[a-zA-Z0-9.-]*\.trycloudflare\.com' tunnel.log | head -n 1)
+          # Wait up to 45 seconds for the trycloudflare.com URL to appear
+          TUNNEL_URL=""
+          for i in $(seq 1 45); do
+            TUNNEL_URL=$(grep -o 'https://[a-zA-Z0-9.-]*\.trycloudflare\.com' tunnel.log | head -n 1 || true)
+            if [ -n "$TUNNEL_URL" ]; then
+              break
+            fi
+            sleep 1
+          done
+
+          if [ -z "$TUNNEL_URL" ]; then
+            echo "Failed to generate Cloudflare Tunnel URL. Logs:"
+            cat tunnel.log
+            exit 1
+          fi
+
           echo "=========================================================="
           echo "VM is live! Open this URL in your browser:"
           echo "${TUNNEL_URL}/vnc.html"
           echo "=========================================================="
 
-          # Keep the runner alive until the job times out or is manually canceled
           sleep 21000
